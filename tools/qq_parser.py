@@ -15,28 +15,14 @@ import os
 import sys
 from pathlib import Path
 
+from chat_analyzer import analyze_messages, generate_report
+
 
 def parse_qq_txt(file_path: str, target_name: str) -> dict:
-    """解析 QQ 导出的 txt 格式
-
-    典型格式：
-    消息记录（此消息记录为文本格式，不包含图片等多媒体消息）
-
-    消息分组:我的好友
-    ================================================================
-    消息对象:张三
-    ================================================================
-
-    2024-01-15 20:30:45 张三(123456)
-    今天好累
-
-    2024-01-15 20:31:02 我(654321)
-    怎么了
-    """
+    """解析 QQ 导出的 txt 格式"""
     messages = []
     current_msg = None
 
-    # QQ 时间戳 + 发送者模式
     msg_pattern = re.compile(r'^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(.+?)(?:\((\d+)\))?\s*$')
 
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -60,17 +46,7 @@ def parse_qq_txt(file_path: str, target_name: str) -> dict:
     if current_msg:
         messages.append(current_msg)
 
-    # 基本统计
-    target_msgs = [m for m in messages if target_name in m.get('sender', '')]
-    all_target_text = ' '.join([m['content'] for m in target_msgs if m.get('content')])
-
-    return {
-        'target_name': target_name,
-        'total_messages': len(messages),
-        'target_messages': len(target_msgs),
-        'sample_messages': [m['content'] for m in target_msgs[:50] if m.get('content')],
-        'raw_text': all_target_text[:10000],
-    }
+    return analyze_messages(messages, target_name)
 
 
 def parse_qq_mht(file_path: str, target_name: str) -> dict:
@@ -78,7 +54,6 @@ def parse_qq_mht(file_path: str, target_name: str) -> dict:
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         content = f.read()
 
-    # 去除 HTML 标签
     clean_text = re.sub(r'<[^>]+>', '\n', content)
     clean_text = re.sub(r'\n{3,}', '\n\n', clean_text)
 
@@ -86,7 +61,11 @@ def parse_qq_mht(file_path: str, target_name: str) -> dict:
         'target_name': target_name,
         'format': 'mht',
         'raw_text': clean_text[:20000],
-        'note': 'MHT 格式，已提取纯文本'
+        'total_messages': 0,
+        'target_messages': 0,
+        'analysis': {
+            'note': 'MHT 格式，已提取纯文本'
+        }
     }
 
 
@@ -105,23 +84,12 @@ def main():
     ext = Path(args.file).suffix.lower()
     if ext == '.mht' or ext == '.mhtml':
         result = parse_qq_mht(args.file, args.target)
+        fmt = 'mht'
     else:
         result = parse_qq_txt(args.file, args.target)
+        fmt = 'txt'
 
-    os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)
-    with open(args.output, 'w', encoding='utf-8') as f:
-        f.write(f"# QQ 聊天记录分析 — {args.target}\n\n")
-        f.write(f"总消息数：{result.get('total_messages', 'N/A')}\n")
-        f.write(f"目标消息数：{result.get('target_messages', 'N/A')}\n\n")
-
-        if result.get('sample_messages'):
-            f.write("## 消息样本\n")
-            for i, msg in enumerate(result['sample_messages'], 1):
-                f.write(f"{i}. {msg}\n")
-        elif result.get('raw_text'):
-            f.write("## 原始文本（截取）\n\n")
-            f.write(result['raw_text'][:10000])
-
+    generate_report(result, args.output, args.file, fmt, 'QQ聊天记录')
     print(f"分析完成，结果已写入 {args.output}")
 
 
