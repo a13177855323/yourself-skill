@@ -14,6 +14,7 @@ import re
 import os
 import sys
 from pathlib import Path
+from chat_analyzer import analyze_messages
 
 
 def parse_qq_txt(file_path: str, target_name: str) -> dict:
@@ -36,7 +37,6 @@ def parse_qq_txt(file_path: str, target_name: str) -> dict:
     messages = []
     current_msg = None
 
-    # QQ 时间戳 + 发送者模式
     msg_pattern = re.compile(r'^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+(.+?)(?:\((\d+)\))?\s*$')
 
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
@@ -60,7 +60,6 @@ def parse_qq_txt(file_path: str, target_name: str) -> dict:
     if current_msg:
         messages.append(current_msg)
 
-    # 基本统计
     target_msgs = [m for m in messages if target_name in m.get('sender', '')]
     all_target_text = ' '.join([m['content'] for m in target_msgs if m.get('content')])
 
@@ -78,7 +77,6 @@ def parse_qq_mht(file_path: str, target_name: str) -> dict:
     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
         content = f.read()
 
-    # 去除 HTML 标签
     clean_text = re.sub(r'<[^>]+>', '\n', content)
     clean_text = re.sub(r'\n{3,}', '\n\n', clean_text)
 
