@@ -15,6 +15,8 @@ import os
 import sys
 from pathlib import Path
 
+from chat_parser_common import analyze_messages, write_analysis_report
+
 
 def parse_qq_txt(file_path: str, target_name: str) -> dict:
     """解析 QQ 导出的 txt 格式
@@ -60,17 +62,7 @@ def parse_qq_txt(file_path: str, target_name: str) -> dict:
     if current_msg:
         messages.append(current_msg)
 
-    # 基本统计
-    target_msgs = [m for m in messages if target_name in m.get('sender', '')]
-    all_target_text = ' '.join([m['content'] for m in target_msgs if m.get('content')])
-
-    return {
-        'target_name': target_name,
-        'total_messages': len(messages),
-        'target_messages': len(target_msgs),
-        'sample_messages': [m['content'] for m in target_msgs[:50] if m.get('content')],
-        'raw_text': all_target_text[:10000],
-    }
+    return analyze_messages(messages, target_name)
 
 
 def parse_qq_mht(file_path: str, target_name: str) -> dict:
@@ -85,8 +77,13 @@ def parse_qq_mht(file_path: str, target_name: str) -> dict:
     return {
         'target_name': target_name,
         'format': 'mht',
+        'total_messages': 0,
+        'target_messages': 0,
+        'analysis': {
+            'note': 'MHT 格式，已提取纯文本'
+        },
+        'sample_messages': [],
         'raw_text': clean_text[:20000],
-        'note': 'MHT 格式，已提取纯文本'
     }
 
 
@@ -108,19 +105,12 @@ def main():
     else:
         result = parse_qq_txt(args.file, args.target)
 
-    os.makedirs(os.path.dirname(args.output) or '.', exist_ok=True)
-    with open(args.output, 'w', encoding='utf-8') as f:
-        f.write(f"# QQ 聊天记录分析 — {args.target}\n\n")
-        f.write(f"总消息数：{result.get('total_messages', 'N/A')}\n")
-        f.write(f"目标消息数：{result.get('target_messages', 'N/A')}\n\n")
-
-        if result.get('sample_messages'):
-            f.write("## 消息样本\n")
-            for i, msg in enumerate(result['sample_messages'], 1):
-                f.write(f"{i}. {msg}\n")
-        elif result.get('raw_text'):
-            f.write("## 原始文本（截取）\n\n")
-            f.write(result['raw_text'][:10000])
+    # 输出分析结果
+    source_info = {
+        'file': args.file,
+        'format': 'mht' if ext in ['.mht', '.mhtml'] else 'txt',
+    }
+    write_analysis_report(args.output, "QQ 聊天记录分析", source_info, result, include_raw=(ext in ['.mht', '.mhtml']))
 
     print(f"分析完成，结果已写入 {args.output}")
 
