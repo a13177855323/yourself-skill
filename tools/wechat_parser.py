@@ -161,6 +161,73 @@ def analyze_messages(messages: list, target_name: str) -> dict:
         '波浪号': all_target_text.count('～') + all_target_text.count('~'),
     }
 
+    # 时间规律分析
+    time_analysis = {}
+    target_times = []
+    for m in target_msgs:
+        ts = m.get('timestamp', '')
+        if ts:
+            try:
+                # 支持多种时间格式
+                for fmt in ['%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y/%m/%d %H:%M:%S']:
+                    try:
+                        dt = datetime.strptime(ts[:19], fmt)
+                        target_times.append(dt)
+                        break
+                    except ValueError:
+                        continue
+            except:
+                pass
+
+    if target_times:
+        # 按小时统计消息分布
+        hour_counts = {}
+        for dt in target_times:
+            hour = dt.hour
+            hour_counts[hour] = hour_counts.get(hour, 0) + 1
+
+        # 消息最多的前5个小时
+        top_hours = sorted(hour_counts.items(), key=lambda x: -x[1])[:5]
+
+        # 时段分布（早间/白天/晚间/深夜）
+        period_counts = {
+            '早间 (6-9点)': sum(hour_counts.get(h, 0) for h in range(6, 10)),
+            '白天 (10-17点)': sum(hour_counts.get(h, 0) for h in range(10, 18)),
+            '晚间 (18-23点)': sum(hour_counts.get(h, 0) for h in range(18, 24)),
+            '深夜 (0-5点)': sum(hour_counts.get(h, 0) for h in range(0, 6)),
+        }
+        active_period = max(period_counts.items(), key=lambda x: x[1])[0]
+
+        # 夜猫子程度：0-5点消息占比
+        night_owl_ratio = period_counts['深夜 (0-5点)'] / len(target_times) * 100
+        if night_owl_ratio >= 30:
+            night_owl_level = '重度夜猫子'
+        elif night_owl_ratio >= 15:
+            night_owl_level = '中度夜猫子'
+        elif night_owl_ratio >= 5:
+            night_owl_level = '轻度夜猫子'
+        else:
+            night_owl_level = '作息规律'
+
+        # 平均消息间隔（分钟）
+        sorted_times = sorted(target_times)
+        intervals = []
+        for i in range(1, len(sorted_times)):
+            delta = sorted_times[i] - sorted_times[i-1]
+            # 只计算24小时内的间隔，排除跨天的情况
+            if delta.total_seconds() < 86400:
+                intervals.append(delta.total_seconds() / 60)
+        avg_interval_minutes = sum(intervals) / len(intervals) if intervals else 0
+
+        time_analysis = {
+            'top_active_hours': top_hours,
+            'period_distribution': period_counts,
+            'active_period': active_period,
+            'night_owl_level': night_owl_level,
+            'night_owl_ratio': round(night_owl_ratio, 1),
+            'avg_interval_minutes': round(avg_interval_minutes, 1),
+        }
+
     return {
         'target_name': target_name,
         'total_messages': len(messages),
@@ -172,6 +239,7 @@ def analyze_messages(messages: list, target_name: str) -> dict:
             'avg_message_length': round(avg_length, 1),
             'punctuation_habits': punctuation_counts,
             'message_style': 'short_burst' if avg_length < 20 else 'long_form',
+            'time_pattern': time_analysis,
         },
         'sample_messages': [m['content'] for m in target_msgs[:50] if m.get('content')],
     }
@@ -237,6 +305,25 @@ def main():
         f.write(f"## 消息风格\n")
         f.write(f"- 平均消息长度：{analysis.get('avg_message_length', 'N/A')} 字\n")
         f.write(f"- 风格：{'短句连发型' if analysis.get('message_style') == 'short_burst' else '长段落型'}\n\n")
+
+        # 时间规律分析
+        time_pattern = analysis.get('time_pattern', {})
+        if time_pattern:
+            f.write("## 发消息时间规律\n")
+
+            if time_pattern.get('top_active_hours'):
+                f.write("### 最活跃时段（Top 5）\n")
+                for hour, count in time_pattern['top_active_hours']:
+                    f.write(f"- {hour:02d}:00 ~ {hour:02d}:59 — {count}条消息\n")
+                f.write("\n")
+
+            if time_pattern.get('period_distribution'):
+                f.write("### 时段分布\n")
+                for period, count in time_pattern['period_distribution'].items():
+                    f.write(f"- {period}: {count}条消息\n")
+                f.write(f"\n- **主要活跃时段**：{time_pattern.get('active_period', 'N/A')}\n")
+                f.write(f"- **夜猫子程度**：{time_pattern.get('night_owl_level', 'N/A')}（深夜消息占比 {time_pattern.get('night_owl_ratio', 0)}%）\n")
+                f.write(f"- **平均消息间隔**：{time_pattern.get('avg_interval_minutes', 'N/A')} 分钟\n\n")
 
         if result.get('sample_messages'):
             f.write("## 消息样本（前50条）\n")
