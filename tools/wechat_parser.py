@@ -120,22 +120,123 @@ def parse_plaintext(file_path: str, target_name: str) -> dict:
     }
 
 
+def _parse_timestamp(ts_str: str) -> Optional[datetime]:
+    """解析时间戳字符串，支持多种格式"""
+    for fmt in ['%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y/%m/%d %H:%M:%S']:
+        try:
+            return datetime.strptime(ts_str[:19], fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _analyze_time_patterns(messages: list, target_name: str) -> dict:
+    """分析时间习惯：活跃时段、回复速度、对话发起者"""
+    time_patterns = {}
+
+    sorted_msgs = []
+    for msg in messages:
+        dt = _parse_timestamp(msg.get('timestamp', ''))
+        if dt:
+            sorted_msgs.append({
+                'dt': dt,
+                'sender': msg.get('sender', ''),
+                'is_target': target_name in msg.get('sender', '')
+            })
+
+    sorted_msgs.sort(key=lambda x: x['dt'])
+
+    if not sorted_msgs:
+        return time_patterns
+
+    # 1. 活跃时段分布
+    hour_counts = {}
+    for msg in sorted_msgs:
+        if msg['is_target']:
+            hour = msg['dt'].hour
+            hour_counts[hour] = hour_counts.get(hour, 0) + 1
+
+    if hour_counts:
+        top_hours = sorted(hour_counts.items(), key=lambda x: -x[1])[:5]
+        time_patterns['top_active_hours'] = top_hours
+
+        period_counts = {
+            '凌晨 (0-5点)': sum(hour_counts.get(h, 0) for h in range(0, 6)),
+            '早间 (6-9点)': sum(hour_counts.get(h, 0) for h in range(6, 10)),
+            '白天 (10-17点)': sum(hour_counts.get(h, 0) for h in range(10, 18)),
+            '晚间 (18-23点)': sum(hour_counts.get(h, 0) for h in range(18, 24)),
+        }
+        time_patterns['period_distribution'] = period_counts
+        time_patterns['main_active_period'] = max(period_counts.items(), key=lambda x: x[1])[0]
+
+    # 2. 回复速度分析（对方说话后目标多久回复）
+    reply_intervals = []
+    for i in range(1, len(sorted_msgs)):
+        prev_msg = sorted_msgs[i-1]
+        curr_msg = sorted_msgs[i]
+        if not prev_msg['is_target'] and curr_msg['is_target']:
+            delta = curr_msg['dt'] - prev_msg['dt']
+            minutes = delta.total_seconds() / 60
+            if minutes < 1440:
+                reply_intervals.append(minutes)
+
+    if reply_intervals:
+        avg_reply = sum(reply_intervals) / len(reply_intervals)
+        time_patterns['avg_reply_minutes'] = round(avg_reply, 1)
+
+        if avg_reply < 5:
+            time_patterns['reply_speed'] = '秒回党'
+        elif avg_reply < 30:
+            time_patterns['reply_speed'] = '快速回复'
+        elif avg_reply < 120:
+            time_patterns['reply_speed'] = '正常节奏'
+        else:
+            time_patterns['reply_speed'] = '慢热型'
+
+    # 3. 对话发起者分析（超过2小时没说话后的第一条是谁发的）
+    target_starts = 0
+    other_starts = 0
+    for i in range(1, len(sorted_msgs)):
+        prev_msg = sorted_msgs[i-1]
+        curr_msg = sorted_msgs[i]
+        delta = curr_msg['dt'] - prev_msg['dt']
+        if delta.total_seconds() > 7200:
+            if curr_msg['is_target']:
+                target_starts += 1
+            else:
+                other_starts += 1
+
+    total_starts = target_starts + other_starts
+    if total_starts > 0:
+        target_start_ratio = target_starts / total_starts * 100
+        time_patterns['conversation_starter'] = {
+            'target_starts': target_starts,
+            'other_starts': other_starts,
+            'target_start_ratio': round(target_start_ratio, 1)
+        }
+        if target_start_ratio >= 60:
+            time_patterns['starter_type'] = '主动发起型'
+        elif target_start_ratio >= 40:
+            time_patterns['starter_type'] = '互动平衡型'
+        else:
+            time_patterns['starter_type'] = '被动等待型'
+
+    return time_patterns
+
+
 def analyze_messages(messages: list, target_name: str) -> dict:
     """分析消息列表，提取关键特征"""
     target_msgs = [m for m in messages if target_name in m.get('sender', '')]
     other_msgs = [m for m in messages if target_name not in m.get('sender', '')]
 
-    # 提取口头禅（高频词分析）
     all_target_text = ' '.join([m['content'] for m in target_msgs if m.get('content')])
 
-    # 提取语气词
     particles = re.findall(r'[哈嗯哦噢嘿唉呜啊呀吧嘛呢吗么]+', all_target_text)
     particle_freq = {}
     for p in particles:
         particle_freq[p] = particle_freq.get(p, 0) + 1
     top_particles = sorted(particle_freq.items(), key=lambda x: -x[1])[:10]
 
-    # 提取 emoji
     emoji_pattern = re.compile(
         r'[\U0001F600-\U0001F64F\U0001F300-\U0001F5FF'
         r'\U0001F680-\U0001F6FF\U0001F1E0-\U0001F1FF'
@@ -148,11 +249,9 @@ def analyze_messages(messages: list, target_name: str) -> dict:
         emoji_freq[e] = emoji_freq.get(e, 0) + 1
     top_emojis = sorted(emoji_freq.items(), key=lambda x: -x[1])[:10]
 
-    # 消息长度统计
     msg_lengths = [len(m['content']) for m in target_msgs if m.get('content')]
     avg_length = sum(msg_lengths) / len(msg_lengths) if msg_lengths else 0
 
-    # 标点习惯
     punctuation_counts = {
         '句号': all_target_text.count('。'),
         '感叹号': all_target_text.count('！') + all_target_text.count('!'),
@@ -160,6 +259,8 @@ def analyze_messages(messages: list, target_name: str) -> dict:
         '省略号': all_target_text.count('...') + all_target_text.count('…'),
         '波浪号': all_target_text.count('～') + all_target_text.count('~'),
     }
+
+    time_patterns = _analyze_time_patterns(messages, target_name)
 
     return {
         'target_name': target_name,
@@ -172,6 +273,7 @@ def analyze_messages(messages: list, target_name: str) -> dict:
             'avg_message_length': round(avg_length, 1),
             'punctuation_habits': punctuation_counts,
             'message_style': 'short_burst' if avg_length < 20 else 'long_form',
+            'time_patterns': time_patterns,
         },
         'sample_messages': [m['content'] for m in target_msgs[:50] if m.get('content')],
     }
@@ -237,6 +339,36 @@ def main():
         f.write(f"## 消息风格\n")
         f.write(f"- 平均消息长度：{analysis.get('avg_message_length', 'N/A')} 字\n")
         f.write(f"- 风格：{'短句连发型' if analysis.get('message_style') == 'short_burst' else '长段落型'}\n\n")
+
+        time_patterns = analysis.get('time_patterns', {})
+        if time_patterns:
+            f.write("## 时间习惯分析\n")
+
+            if time_patterns.get('top_active_hours'):
+                f.write("### 最活跃时段\n")
+                for hour, count in time_patterns['top_active_hours']:
+                    f.write(f"- {hour:02d}:00 ~ {hour:02d}:59 — {count}条消息\n")
+                f.write("\n")
+
+            if time_patterns.get('period_distribution'):
+                f.write("### 时段分布\n")
+                for period, count in time_patterns['period_distribution'].items():
+                    f.write(f"- {period}: {count}条消息\n")
+                f.write(f"\n- **主要活跃时段**：{time_patterns.get('main_active_period', 'N/A')}\n")
+
+            if time_patterns.get('reply_speed'):
+                f.write(f"- **平均回复速度**：{time_patterns.get('avg_reply_minutes', 'N/A')} 分钟\n")
+                f.write(f"- **回复类型**：{time_patterns.get('reply_speed', 'N/A')}\n")
+
+            if time_patterns.get('starter_type'):
+                starter = time_patterns['conversation_starter']
+                f.write(f"\n### 对话发起习惯\n")
+                f.write(f"- TA 主动发起：{starter['target_starts']} 次\n")
+                f.write(f"- 对方主动发起：{starter['other_starts']} 次\n")
+                f.write(f"- TA 发起占比：{starter['target_start_ratio']}%\n")
+                f.write(f"- **发起类型**：{time_patterns.get('starter_type', 'N/A')}\n")
+
+            f.write("\n")
 
         if result.get('sample_messages'):
             f.write("## 消息样本（前50条）\n")
