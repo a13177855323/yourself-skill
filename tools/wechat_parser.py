@@ -120,22 +120,144 @@ def parse_plaintext(file_path: str, target_name: str) -> dict:
     }
 
 
+def parse_timestamp(timestamp_str: str) -> Optional[datetime]:
+    """解析时间戳字符串"""
+    if not timestamp_str:
+        return None
+
+    patterns = [
+        r'^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$',
+        r'^(\d{4})/(\d{2})/(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$',
+    ]
+
+    for pattern in patterns:
+        match = re.match(pattern, timestamp_str.strip())
+        if match:
+            groups = match.groups()
+            try:
+                return datetime(
+                    int(groups[0]), int(groups[1]), int(groups[2]),
+                    int(groups[3]), int(groups[4]), int(groups[5])
+                )
+            except ValueError:
+                pass
+    return None
+
+
+def analyze_time_patterns(messages: list, target_name: str) -> dict:
+    """分析时间习惯：活跃时段、回复速度、对话主动性"""
+    hour_counts = {}
+    reply_times = []
+    conversation_starts = {'target': 0, 'other': 0}
+    parsed_msgs = []
+
+    for msg in messages:
+        dt = parse_timestamp(msg.get('timestamp', ''))
+        if dt:
+            parsed_msgs.append({
+                'datetime': dt,
+                'sender': msg.get('sender', ''),
+                'is_target': target_name in msg.get('sender', '')
+            })
+            hour = dt.hour
+            hour_counts[hour] = hour_counts.get(hour, 0) + 1
+
+    if not hour_counts:
+        return {
+            'note': '未能解析时间信息',
+            'peak_hours': [],
+            'active_period': '未知',
+            'avg_reply_minutes': None,
+            'reply_speed_level': '未知',
+            'initiative_ratio': None,
+            'initiative_level': '未知',
+        }
+
+    sorted_hours = sorted(hour_counts.items(), key=lambda x: -x[1])
+    peak_hours = [h for h, c in sorted_hours[:3]]
+
+    periods = {
+        '早间(6-9点)': sum(hour_counts.get(h, 0) for h in range(6, 10)),
+        '白天(9-18点)': sum(hour_counts.get(h, 0) for h in range(9, 18)),
+        '晚间(18-23点)': sum(hour_counts.get(h, 0) for h in range(18, 23)),
+        '深夜(23-6点)': sum(hour_counts.get(h, 0) for h in list(range(23, 24)) + list(range(0, 6))),
+    }
+    active_period = max(periods.items(), key=lambda x: x[1])[0]
+
+    for i in range(1, len(parsed_msgs)):
+        prev = parsed_msgs[i - 1]
+        curr = parsed_msgs[i]
+        if not prev['is_target'] and curr['is_target']:
+            diff = (curr['datetime'] - prev['datetime']).total_seconds() / 60
+            if diff < 1440:
+                reply_times.append(diff)
+
+    avg_reply = sum(reply_times) / len(reply_times) if reply_times else None
+    if avg_reply is not None:
+        if avg_reply <= 5:
+            reply_level = '秒回型'
+        elif avg_reply <= 30:
+            reply_level = '较快回复'
+        elif avg_reply <= 120:
+            reply_level = '正常回复'
+        else:
+            reply_level = '慢热型'
+    else:
+        reply_level = '未知'
+
+    for i in range(len(parsed_msgs)):
+        if i == 0:
+            if parsed_msgs[i]['is_target']:
+                conversation_starts['target'] += 1
+            else:
+                conversation_starts['other'] += 1
+        else:
+            prev = parsed_msgs[i - 1]
+            curr = parsed_msgs[i]
+            gap = (curr['datetime'] - prev['datetime']).total_seconds() / 60
+            if gap > 60:
+                if curr['is_target']:
+                    conversation_starts['target'] += 1
+                else:
+                    conversation_starts['other'] += 1
+
+    total_starts = conversation_starts['target'] + conversation_starts['other']
+    if total_starts > 0:
+        initiative_ratio = conversation_starts['target'] / total_starts
+        if initiative_ratio >= 0.6:
+            initiative_level = '主动型'
+        elif initiative_ratio >= 0.4:
+            initiative_level = '均衡型'
+        else:
+            initiative_level = '被动型'
+    else:
+        initiative_ratio = None
+        initiative_level = '未知'
+
+    return {
+        'peak_hours': [f'{h}点' for h in peak_hours],
+        'active_period': active_period,
+        'avg_reply_minutes': round(avg_reply, 1) if avg_reply else None,
+        'reply_speed_level': reply_level,
+        'initiative_ratio': round(initiative_ratio * 100, 1) if initiative_ratio else None,
+        'initiative_level': initiative_level,
+        'hour_distribution': {f'{h}点': hour_counts.get(h, 0) for h in range(24)},
+    }
+
+
 def analyze_messages(messages: list, target_name: str) -> dict:
     """分析消息列表，提取关键特征"""
     target_msgs = [m for m in messages if target_name in m.get('sender', '')]
     other_msgs = [m for m in messages if target_name not in m.get('sender', '')]
 
-    # 提取口头禅（高频词分析）
     all_target_text = ' '.join([m['content'] for m in target_msgs if m.get('content')])
 
-    # 提取语气词
     particles = re.findall(r'[哈嗯哦噢嘿唉呜啊呀吧嘛呢吗么]+', all_target_text)
     particle_freq = {}
     for p in particles:
         particle_freq[p] = particle_freq.get(p, 0) + 1
     top_particles = sorted(particle_freq.items(), key=lambda x: -x[1])[:10]
 
-    # 提取 emoji
     emoji_pattern = re.compile(
         r'[\U0001F600-\U0001F64F\U0001F300-\U0001F5FF'
         r'\U0001F680-\U0001F6FF\U0001F1E0-\U0001F1FF'
@@ -148,11 +270,9 @@ def analyze_messages(messages: list, target_name: str) -> dict:
         emoji_freq[e] = emoji_freq.get(e, 0) + 1
     top_emojis = sorted(emoji_freq.items(), key=lambda x: -x[1])[:10]
 
-    # 消息长度统计
     msg_lengths = [len(m['content']) for m in target_msgs if m.get('content')]
     avg_length = sum(msg_lengths) / len(msg_lengths) if msg_lengths else 0
 
-    # 标点习惯
     punctuation_counts = {
         '句号': all_target_text.count('。'),
         '感叹号': all_target_text.count('！') + all_target_text.count('!'),
@@ -160,6 +280,8 @@ def analyze_messages(messages: list, target_name: str) -> dict:
         '省略号': all_target_text.count('...') + all_target_text.count('…'),
         '波浪号': all_target_text.count('～') + all_target_text.count('~'),
     }
+
+    time_patterns = analyze_time_patterns(messages, target_name)
 
     return {
         'target_name': target_name,
@@ -172,6 +294,7 @@ def analyze_messages(messages: list, target_name: str) -> dict:
             'avg_message_length': round(avg_length, 1),
             'punctuation_habits': punctuation_counts,
             'message_style': 'short_burst' if avg_length < 20 else 'long_form',
+            'time_patterns': time_patterns,
         },
         'sample_messages': [m['content'] for m in target_msgs[:50] if m.get('content')],
     }
@@ -237,6 +360,44 @@ def main():
         f.write(f"## 消息风格\n")
         f.write(f"- 平均消息长度：{analysis.get('avg_message_length', 'N/A')} 字\n")
         f.write(f"- 风格：{'短句连发型' if analysis.get('message_style') == 'short_burst' else '长段落型'}\n\n")
+
+        time_patterns = analysis.get('time_patterns', {})
+        if time_patterns:
+            f.write("## 时间习惯分析\n\n")
+
+            f.write("### 活跃时段\n")
+            if time_patterns.get('peak_hours'):
+                f.write(f"- 最活跃时段：{', '.join(time_patterns['peak_hours'])}\n")
+            f.write(f"- 主要活跃期：{time_patterns.get('active_period', '未知')}\n\n")
+
+            f.write("### 回复速度\n")
+            avg_reply = time_patterns.get('avg_reply_minutes')
+            if avg_reply is not None:
+                f.write(f"- 平均回复时间：{avg_reply} 分钟\n")
+            else:
+                f.write("- 平均回复时间：数据不足\n")
+            f.write(f"- 回复类型：{time_patterns.get('reply_speed_level', '未知')}\n\n")
+
+            f.write("### 对话主动性\n")
+            initiative_ratio = time_patterns.get('initiative_ratio')
+            if initiative_ratio is not None:
+                f.write(f"- 主动发起对话比例：{initiative_ratio}%\n")
+            else:
+                f.write("- 主动发起对话比例：数据不足\n")
+            f.write(f"- 主动性类型：{time_patterns.get('initiative_level', '未知')}\n\n")
+
+            if time_patterns.get('hour_distribution'):
+                f.write("### 24小时分布\n")
+                f.write("```\n")
+                hour_dist = time_patterns['hour_distribution']
+                max_count = max(hour_dist.values()) if hour_dist else 1
+                for h in range(24):
+                    key = f'{h}点'
+                    count = hour_dist.get(key, 0)
+                    bar_len = int(count / max_count * 20) if max_count > 0 else 0
+                    bar = '█' * bar_len
+                    f.write(f"{h:2d}点 | {bar} {count}\n")
+                f.write("```\n\n")
 
         if result.get('sample_messages'):
             f.write("## 消息样本（前50条）\n")
